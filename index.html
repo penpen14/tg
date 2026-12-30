@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Лилия из символов</title>
+<!-- async: если telegram.org недоступен, анимация всё равно запустится -->
+<script async src="https://telegram.org/js/telegram-web-app.js" onload="initTelegram()"></script>
+<script>
+  function initTelegram() {
+    var tg = window.Telegram && window.Telegram.WebApp;
+    if (!tg) return;
+    tg.ready();
+    tg.expand();
+    // Необязательные методы: есть не во всех версиях клиента
+    try {
+      if (tg.isVersionAtLeast('6.1')) { tg.setHeaderColor('#000000'); tg.setBackgroundColor('#000000'); }
+      if (tg.isVersionAtLeast('7.7')) tg.disableVerticalSwipes();
+    } catch (e) {}
+  }
+</script>
+<style>
+  :root {
+    --bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px));
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Roboto Mono", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: #000; overflow: hidden; overscroll-behavior: none; }
+  body {
+    position: fixed; inset: 0 0 auto 0;
+    height: 100vh; height: 100dvh;
+    color: #f6e9ee;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+
+  .card {
+    position: absolute;
+    left: 0; right: 0; bottom: calc(12px + var(--bottom));
+    width: calc(100% - 24px); max-width: 520px; margin: 0 auto;
+    padding: 14px 16px 13px;
+    border: 1px solid rgba(255, 255, 255, .1);
+    border-radius: 18px;
+    background: rgba(16, 12, 14, .62);
+    -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    pointer-events: none;
+  }
+  .code {
+    height: clamp(84px, 17dvh, 138px);
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent);
+            mask-image: linear-gradient(transparent, #000 22%, #000 78%, transparent);
+  }
+  .code pre {
+    font: 12px/1.6 var(--mono);
+    color: #a99aa1;
+    white-space: pre;
+    animation: scroll 34s linear infinite;
+    will-change: transform;
+  }
+  .k { color: #ff6fa5; } .n { color: #ffb45e; } .s { color: #9fd68a; } .c { color: #7d6f75; }
+  @keyframes scroll { to { transform: translateY(-50%); } }
+  .caption {
+    margin-top: 10px; padding-top: 11px;
+    border-top: 1px solid rgba(255, 255, 255, .08);
+    font: italic 17px/1.3 Georgia, "Times New Roman", serif;
+    text-align: center;
+  }
+
+  #replay {
+    position: absolute; left: 50%; top: 40%;
+    transform: translate(-50%, -50%) scale(.94);
+    min-height: 50px; padding: 0 28px;
+    border: 1px solid rgba(255, 140, 180, .55); border-radius: 25px;
+    background: rgba(38, 10, 21, .75);
+    color: #ffe3ec; font: 600 16px/1 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    cursor: pointer; touch-action: manipulation;
+    opacity: 0; visibility: hidden;
+    transition: opacity .5s, transform .5s, visibility 0s .5s;
+  }
+  #replay.show { opacity: 1; visibility: visible; transform: translate(-50%, -50%); transition-delay: 0s; }
+  #replay:active { background: rgba(84, 20, 45, .85); }
+  #replay:focus-visible { outline: 2px solid #ffb3cd; outline-offset: 4px; }
+
+  /* Телефон горизонтально: карточка слева, цветок справа */
+  @media (orientation: landscape) and (max-height: 520px) {
+    .card { right: auto; left: calc(12px + env(safe-area-inset-left, 0px)); width: 40%; margin: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .code pre { animation: none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" role="img" aria-label="Лилия из светящихся символов распускается и вращается"></canvas>
+<button id="replay" type="button">Повторить</button>
+<section class="card">
+  <div class="code" aria-hidden="true"><pre id="code"></pre></div>
+  <p class="caption">Лилия, выращенная из кода</p>
+</section>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- Настройки ---------- */
+  var GROW = 6.5;        // фаза 1: рост и раскрытие, с
+  var SPIN = 13;         // фаза 2: вращение, с
+  var DECAY = 5;         // фаза 3: распад, с
+  var SPIN_SPEED = 0.5;  // рад/с
+  var GLYPHS = '{}[]()<>/\\;:=+*#&%$01?!~^@'.split('');
+  var COLORS = [
+    '255,196,216', // 0 край лепестка
+    '255,138,180', // 1
+    '255,84,146', // 2
+    '250,36,108',  // 3 центральная жилка
+    '214,18,84',   // 4 крапинки
+    '200,240,120', // 5 горло цветка, пестик
+    '255,140,40',  // 6 пыльники
+    '92,205,110',  // 7 стебель и листья
+    '42,140,78'    // 8 тёмная зелень
+  ];
+
+  var canvas = document.getElementById('stage');
+  var ctx = canvas.getContext('2d');
+  var card = document.querySelector('.card');
+  var button = document.getElementById('replay');
+  var calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var sideways = matchMedia('(orientation: landscape) and (max-height: 520px)');
+  var small = Math.min(innerWidth, innerHeight) < 600;
+
+  var rnd = Math.random, PI = Math.PI, TAU = PI * 2;
+  function clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
+  function mix(a, b, t) { return a + (b - a) * t; }
+  function ease(t) { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }
+
+  /* ---------- Атлас светящихся символов ---------- */
+  var CELL = 56;
+  var atlas = document.createElement('canvas');
+  atlas.width = CELL * GLYPHS.length;
+  atlas.height = CELL * COLORS.length;
+  (function () {
+    var a = atlas.getContext('2d');
+    a.font = 'bold 26px ui-monospace, Menlo, Consolas, "Roboto Mono", monospace';
+    a.textAlign = 'center';
+    a.textBaseline = 'middle';
+    COLORS.forEach(function (c, row) {
+      GLYPHS.forEach(function (g, col) {
+        var x = (col + 0.5) * CELL, y = (row + 0.5) * CELL;
+        a.save();
+        a.beginPath(); a.rect(col * CELL, row * CELL, CELL, CELL); a.clip();
+        a.fillStyle = 'rgb(' + c + ')';
+        a.shadowColor = 'rgba(' + c + ',.6)';
+        a.shadowBlur = 13; a.fillText(g, x, y);
+        a.restore();
+      });
+    });
+  })();
+
+  /* ---------- Частицы ---------- */
+  var PETAL = 0, STAMEN = 1, ANTHER = 2, PISTIL = 3, STEM = 4, LEAF = 5;
+  var LEAVES = [
+    { s: 0.36, phi: 0.5, len: 0.62 }, { s: 0.52, phi: 3.5, len: 0.78 },
+    { s: 0.70, phi: 1.9, len: 0.85 }, { s: 0.80, phi: 5.1, len: 0.85 }
+  ];
+  var parts = [];
+
+  function add(type, k, u, v, color, size, light) {
+    var a = rnd() * TAU, up = rnd();
+    parts.push({
+      type: type, k: k, u: u, v: v, color: color, size: size, light: light,
+      glyph: rnd() * GLYPHS.length | 0,
+      ph: rnd() * TAU,
+      delay: rnd() * 0.9 + (type === PETAL ? (1 - u) * 0.8 : type >= STEM ? 0.5 + u * 0.4 : 0.6),
+      dx: Math.cos(a) * (0.3 + rnd()), dy: 0.25 + up * 1.1, dz: Math.sin(a) * (0.3 + rnd())
+    });
+  }
+
+  function build() {
+    var q = small ? 0.72 : 1, i, k, n;
+    for (k = 0; k < 6; k++) {
+      n = (k % 2 ? 390 : 480) * q;
+      for (i = 0; i < n; i++) {
+        // золотое сечение распределяет символы ровно, без комков
+        var u = Math.pow((i + rnd()) / n, 0.8), roll = (i * 0.618034 + k * 0.37) % 1, v;
+        if (roll < 0.22) v = (rnd() < 0.5 ? -1 : 1) * (0.95 + rnd() * 0.05);   // контур
+        else if (roll < 0.31) v = (rnd() - 0.5) * 0.1;                         // жилка
+        else if (roll < 0.80) v = (Math.round(rnd() * 8) - 4) / 5 + (rnd() - 0.5) * 0.04;
+        else v = rnd() * 2 - 1;
+        var e = Math.abs(v), c, l = 0.46;
+        if (u < 0.13) { c = 5; l = 0.28; }
+        else if (e > 0.9) { c = 0; l = 0.62; }
+        else if (e < 0.08) { c = 3; l = 0.8; }
+        else {
+          var tone = e + (u - 0.5) * 0.5 + (rnd() - 0.5) * 0.25;
+          c = tone > 0.72 ? 1 : tone > 0.35 ? 2 : 3;
+          if (u > 0.18 && u < 0.6 && e < 0.65 && rnd() < 0.16) { c = 4; l = 1; }
+        }
+        add(PETAL, k, u, v, c, e > 0.9 ? 0.058 : 0.066, l);
+      }
+    }
+    for (k = 0; k < 6; k++) {
+      for (i = 0; i < 26 * q; i++) add(STAMEN, k, rnd(), 0, 5, 0.044, 0.7);
+      for (i = 0; i < 24 * q; i++) add(ANTHER, k, 1, rnd() * 2 - 1, 6, 0.064, 1);
+    }
+    for (i = 0; i < 46 * q; i++) add(PISTIL, 0, i > 30 * q ? 1 : rnd(), 0, 5, 0.055, 0.9);
+    for (i = 0; i < 330 * q; i++) add(STEM, 0, rnd(), rnd() * TAU, rnd() < 0.6 ? 7 : 8, 0.06, 0.62);
+    for (k = 0; k < LEAVES.length; k++) {
+      for (i = 0; i < 175 * q; i++) {
+        var r = rnd();
+        var lv = r < 0.35 ? (rnd() < 0.5 ? -1 : 1) : r < 0.55 ? 0 : rnd() * 2 - 1;
+        add(LEAF, k, rnd(), lv, r < 0.55 ? 7 : 8, 0.06, 0.62);
+      }
+    }
+    // Перемешиваем: при нехватке производительности рисуем только начало массива
+    for (i = parts.length - 1; i > 0; i--) {
+      var j = rnd() * (i + 1) | 0, t = parts[i]; parts[i] = parts[j]; parts[j] = t;
+    }
+  }
+
+  /* ---------- Геометрия ---------- */
+  var N = 32, STEM_LEN = 2.1, STEM_BEND = 0.36, NOD = 0.33;
+  var cosNod = Math.cos(NOD), sinNod = Math.sin(NOD);
+  var mid = [];                                   // средние линии шести лепестков
+  for (var m = 0; m < 6; m++) mid.push(new Float32Array((N + 1) * 4));
+
+  function petalOpen(k, open) { return ease(open * 1.3 - (k % 2 ? 0 : 0.2) - (k >> 1) * 0.04); }
+
+  function updateMidlines(open) {
+    for (var k = 0; k < 6; k++) {
+      var o = petalOpen(k, open), len = k % 2 ? 1.28 : 1.2;
+      var r = 0.05, y = 0, a = mid[k];
+      for (var i = 0; i <= N; i++) {
+        var u = i / N;
+        var closed = 0.44 * Math.cos(PI * u);                 // форма бутона
+        var opened = 0.32 + (k % 2 ? 1.8 : 1.6) * Math.pow(u, 1.35); // отогнутый кончик
+        var th = mix(closed, opened, clamp(o * 1.3 - 0.3 * (1 - u), 0, 1));
+        var s = Math.sin(th), c = Math.cos(th);
+        a[i * 4] = r; a[i * 4 + 1] = y; a[i * 4 + 2] = s; a[i * 4 + 3] = c;
+        r += s * len / N; y += c * len / N;
+      }
+    }
+  }
+
+  function stemX(s) { return -STEM_BEND * (1 - (1 - s) * (1 - s)); }
+
+  var P = { x: 0, y: 0, z: 0, a: 1 };             // результат без выделения памяти
+
+  function place(p, st) {
+    var u = p.u, v = p.v, r, y, side = 0, phi, x, z;
+    P.a = 1;
+
+    if (p.type === STEM) {
+      if (u < st.tip) { P.a = 0; return; }
+      var w = 0.028 + u * 0.012;
+      P.x = stemX(u) + Math.cos(v) * w; P.y = -STEM_LEN * u; P.z = Math.sin(v) * w;
+      P.a = 1 + 1.2 * Math.max(0, 1 - (u - st.tip) * 14) * (st.tip > 0.001 ? 1 : 0);
+      return;
+    }
+    if (p.type === LEAF) {
+      var L = LEAVES[p.k], g = ease((L.s - st.tip) * 2.6);
+      if (g <= 0) { P.a = 0; return; }
+      var th = mix(0.1, 0.35, g), bend = 1.15 * g, d = u * L.len * g;
+      // интеграл дуги с линейно растущим углом
+      var end = th + bend * u, q = bend * u || 1e-4;
+      r = d * (Math.cos(th) - Math.cos(end)) / q;
+      y = d * (Math.sin(end) - Math.sin(th)) / q;
+      side = v * 0.095 * Math.sin(PI * Math.pow(u, 0.7)) * g;
+      r -= Math.abs(side) * 0.45;
+      phi = L.phi;
+      P.x = stemX(L.s) + Math.cos(phi) * r - Math.sin(phi) * side;
+      P.z = Math.sin(phi) * r + Math.cos(phi) * side;
+      P.y = -STEM_LEN * L.s + y;
+      P.a = g;
+      return;
+    }
+
+    if (p.type === PETAL) {
+      P.a = mix(0.22, 1, st.bud * st.bud) * mix(0.55, 1, st.open); // маленький бутон не пересвечен
+      phi = p.k * PI / 3;
+      var a = mid[p.k], f = u * N, i = Math.min(N - 1, f | 0), t = f - i; i *= 4;
+      r = mix(a[i], a[i + 4], t); y = mix(a[i + 1], a[i + 5], t);
+      var s = mix(a[i + 2], a[i + 6], t), c = mix(a[i + 3], a[i + 7], t);
+      var o = st.petal[p.k];
+      var half = (p.k % 2 ? 0.225 : 0.315) * Math.pow(Math.max(0, Math.sin(PI * Math.pow(u, 0.75))), 0.85);
+      var rc = mix(Math.max(r, 0.07), 0.85, o);   // в бутоне лепесток обёрнут вокруг оси
+      var ang = clamp(v * half / rc, -1.3, 1.3);
+      side = rc * Math.sin(ang);
+      var lift = rc * (1 - Math.cos(ang)) + Math.sin(u * 15 + p.k * 2 + v) * v * v * 0.028 * o;
+      r += -c * lift; y += s * lift;
+    } else {
+      var so = ease(st.open * 1.5 - 0.35);
+      if (so <= 0.02) { P.a = 0; return; }
+      P.a = so;
+      if (p.type === PISTIL) {
+        phi = 1; y = u * 1.0 * so; r = 0.1 * u * u;
+        if (u === 1) { r += Math.cos(p.ph) * 0.045; side = Math.sin(p.ph) * 0.045; }
+      } else {
+        phi = p.k * PI / 3 + PI / 6;
+        var ln = 0.86 * so, spread = 0.95 * so;
+        r = 0.03 + ln * spread * u * u * 0.55; y = ln * u * (1 - 0.12 * u * so);
+        if (p.type === ANTHER) {
+          side = v * 0.085; r += Math.cos(p.ph) * 0.018; y += Math.sin(p.ph) * 0.018;
+        }
+      }
+    }
+    x = (Math.cos(phi) * r - Math.sin(phi) * side) * st.bud;
+    z = (Math.sin(phi) * r + Math.cos(phi) * side) * st.bud;
+    y *= st.bud;
+    P.x = x * cosNod + y * sinNod + st.headX;
+    P.y = -x * sinNod + y * cosNod + st.headY;
+    P.z = z;
+  }
+
+  /* ---------- Размеры ---------- */
+  var W, H, dpr, cx, cy, scale;
+  function resize() {
+    W = canvas.clientWidth; H = canvas.clientHeight;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    var box = card.getBoundingClientRect(), left = 0, bottom = box.top;
+    if (sideways.matches) { left = box.right; bottom = H; }
+    var w = W - left;
+    scale = Math.min(w * 0.4, bottom * 0.33);
+    cx = left + w / 2;
+    cy = Math.max(bottom * 0.52, bottom - scale * 1.42);   // стебель уходит под карточку
+    button.style.left = cx + 'px';
+    button.style.top = bottom * 0.5 + 'px';
+    if (!running) draw(0);
+  }
+
+  /* ---------- Кадр ---------- */
+  var time = 0, yaw = 0, pitch = 0.74, inertia = 0, dragging = false;
+  var running = false, last = 0, quality = 1, slow = 0;
+  var state = { tip: 1, bud: 0, open: 0, headX: 0, headY: 0, petal: [0, 0, 0, 0, 0, 0] };
+
+  function draw() {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    var out = time - GROW - SPIN;                 // > 0 — идёт распад
+    if (out >= DECAY) return;
+
+    var st = state;
+    st.tip = 1 - ease(time / 2.6);
+    st.bud = mix(0.12, 1, ease((time - 0.7) / 2.6));
+    st.open = ease((time - 2.5) / (GROW - 2.5));
+    st.open -= 0.035 * (1 - Math.cos(Math.max(0, time - GROW) * 0.9)) / 2; // «дыхание»
+    st.headX = stemX(st.tip); st.headY = -STEM_LEN * st.tip;
+    for (var k = 0; k < 6; k++) st.petal[k] = petalOpen(k, st.open);
+    updateMidlines(st.open);
+
+    ctx.globalCompositeOperation = 'lighter';
+    var sy = Math.sin(yaw), cyw = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
+    var count = parts.length * quality | 0;
+    var px = scale * dpr, ox = cx * dpr, oy = cy * dpr, CAM = 4.4;
+
+    for (var i = 0; i < count; i++) {
+      var p = parts[i];
+      place(p, st);
+      var alpha = P.a * p.light;
+      if (alpha <= 0) continue;
+      var x = P.x, y = P.y, z = P.z, size = p.size;
+
+      if (out > p.delay) {
+        var td = out - p.delay, fly = calm ? 0.12 : 1.5 * (1 - Math.exp(-td * 0.75));
+        x += p.dx * fly + Math.sin(td * 1.8 + p.ph) * 0.14 * fly;
+        y += p.dy * fly;
+        z += p.dz * fly + Math.cos(td * 1.6 + p.ph) * 0.14 * fly;
+        alpha *= Math.max(0, 1 - td / 2.9);
+        if (alpha <= 0) continue;
+      }
+
+      var x1 = x * cyw + z * sy, z1 = z * cyw - x * sy;
+      var y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+      if (z2 > CAM - 0.4) continue;
+      var pr = CAM / (CAM - z2);
+
+      alpha *= clamp(0.62 + z2 * 0.42, 0.16, 1);  // дальние символы темнее
+      alpha *= 0.8 + 0.35 * Math.sin(time * 2.2 - p.u * 7 + p.ph * 0.35);
+      if (!calm && rnd() < 0.004) p.glyph = rnd() * GLYPHS.length | 0;
+
+      var d = Math.max(size * px * pr, 6.5 * dpr) * (p.type < STEM ? mix(0.5, 1, st.bud) : 1) * (CELL / 26);
+      ctx.globalAlpha = alpha > 1 ? 1 : alpha;
+      ctx.drawImage(atlas, p.glyph * CELL, p.color * CELL, CELL, CELL,
+        ox + x1 * px * pr - d / 2, oy - y2 * px * pr - d / 2, d, d);
+    }
+  }
+
+  function frame(now) {
+    var real = (now - last) / 1000; last = now;
+    var dt = clamp(real, 0, 0.06);
+    time += dt;
+
+    // Слабое устройство: постепенно уменьшаем число символов
+    if (real < 0.2) slow = slow * 0.95 + real * 0.05;
+    if (slow > 0.026 && quality > 0.5) { quality -= 0.05; slow = 0.018; }
+
+    if (!dragging) {
+      var base = SPIN_SPEED * (calm ? 0.3 : 1) * mix(0.3, 1, ease((time - GROW + 1.5) / 2));
+      yaw += (base + inertia) * dt;
+      inertia *= Math.exp(-dt * 2);
+    }
+    draw();
+
+    var out = time - GROW - SPIN;
+    if (out > 3.3) button.classList.add('show');
+    if (out >= DECAY) { running = false; return; }
+    requestAnimationFrame(frame);
+  }
+
+  function start() {
+    time = 0; yaw = -0.5; pitch = 0.74; inertia = 0;
+    button.classList.remove('show');
+    last = performance.now();
+    if (!running) { running = true; requestAnimationFrame(frame); }
+  }
+
+  /* ---------- Управление ---------- */
+  button.addEventListener('click', function () {
+    try { window.Telegram.WebApp.HapticFeedback.impactOccurred('light'); } catch (e) {}
+    start();
+  });
+
+  var lx = 0, ly = 0, lt = 0;
+  canvas.addEventListener('pointerdown', function (e) {
+    if (!e.isPrimary) return;
+    dragging = true; inertia = 0; lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!dragging || !e.isPrimary) return;
+    var dx = (e.clientX - lx) * 0.009, dt = Math.max(1, e.timeStamp - lt) / 1000;
+    yaw += dx;
+    pitch = clamp(pitch + (e.clientY - ly) * 0.005, 0.05, 1.3);
+    inertia = clamp(dx / dt, -5, 5);
+    lx = e.clientX; ly = e.clientY; lt = e.timeStamp;
+  });
+  function release(e) {
+    if (!e.isPrimary) return;
+    if (e.timeStamp - lt > 80) inertia = 0;
+    dragging = false;
+  }
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+
+  /* ---------- Декоративный код ---------- */
+  (function () {
+    var src = [
+      '// lily.js',
+      'const petals = 6;',
+      'const glyphs = "{}[]<>/;=+*01";',
+      '',
+      'function bloom(t) {',
+      '  const open = ease(t / 6.5);',
+      '  for (let k = 0; k < petals; k++) {',
+      '    const phi = k * Math.PI / 3;',
+      '    petal(phi, mix(bud, lily, open));',
+      '  }',
+      '}',
+      '',
+      'function petal(phi, curve) {',
+      '  for (let u = 0; u < 1; u += 0.01) {',
+      '    const [r, y] = curve(u);',
+      '    glow(pick(glyphs), {',
+      '      x: Math.cos(phi) * r,',
+      '      z: Math.sin(phi) * r,',
+      '      y, color: "pink",',
+      '    });',
+      '  }',
+      '}',
+      '',
+      'function scatter(p, dt) {',
+      '  p.y += p.lift * dt;',
+      '  p.light *= 0.97;',
+      '  return p.light > 0;',
+      '}',
+      '',
+      'grow().then(spin).then(scatter);',
+      ''
+    ].join('\n') + '\n';
+    var pre = document.getElementById('code');
+    var re = /(\/\/.*)|("[^"]*")|\b(const|let|function|for|return)\b|\b(\d+(?:\.\d+)?)\b/g;
+    function fill() {
+      var pos = 0, hit; re.lastIndex = 0;
+      while ((hit = re.exec(src))) {
+        pre.append(src.slice(pos, hit.index));
+        var s = document.createElement('span');
+        s.className = hit[1] ? 'c' : hit[2] ? 's' : hit[3] ? 'k' : 'n';
+        s.textContent = hit[0];
+        pre.append(s);
+        pos = re.lastIndex;
+      }
+      pre.append(src.slice(pos));
+    }
+    fill(); fill();                               // две копии — бесшовная прокрутка
+  })();
+
+  build();
+  resize();
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(resize);
+    ro.observe(document.body); ro.observe(card);
+  } else {
+    addEventListener('resize', resize);
+  }
+  start();
+})();
+</script>
+</body>
+</html>
